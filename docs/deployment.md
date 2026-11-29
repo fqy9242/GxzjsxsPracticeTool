@@ -27,34 +27,6 @@ ssh -N -L 8765:127.0.0.1:8765 user@server
 
 保持 SSH 连接并在浏览器打开 `http://127.0.0.1:8765/`。首次访问需输入初始化密钥、管理员用户名和至少 12 个字符的密码。创建完成后，管理员保存在 SQLite 中，访问控制台需要登录。已有数据卷从旧版升级时，首次启动新版也要完成一次管理员设置。Linux 的签到账号使用自定义坐标。
 
-## 京东云部署
-
-确认 `practice.codeflux.top` 的 A 记录指向京东云服务器，安全组放行 TCP 80、443；不要对公网开放应用的 18765 端口。Windows 项目目录下使用 PowerShell 和已验证主机指纹的 SSH 别名 `jd` 部署。服务器需安装 Docker Engine 和 Docker Compose v2。
-
-现有 Caddy 容器已占用 80/443 时，使用 `-ExistingProxy -ProxyContainer`。例如，在 `jd` 复用 `bigo-web`，并使用 Docker 在 Amazon ECR Public 上发布的 [官方 Python 镜像](https://gallery.ecr.aws/docker/library/python)：
-
-```powershell
-.\tools\deploy-jd.ps1 -ExistingProxy -ProxyContainer bigo-web -PythonImage public.ecr.aws/docker/library/python:3.12-slim
-```
-
-脚本将运行文件部署到 `/opt/practice-tool`，并通过 `practice-edge` Docker 网络连接现有 Caddy 和应用，不改变 Caddy 的默认出口。首次部署时，备份当前 Caddyfile、增加以下站点并校验配置，再热重载 Caddy。后续更新应用无需重复添加站点；如重建了 Caddy 容器，重新运行脚本即可接回网络。
-
-```caddyfile
-practice.codeflux.top {
-    reverse_proxy practice-tool:8765
-}
-```
-
-若代理在宿主机上运行，使用 `-ExistingProxy`，将站点转发到 `http://127.0.0.1:18765`，并保留原始 Host。没有现有代理且 80/443 空闲时，不加代理参数，脚本会启动配套 Caddy。
-
-通过 [公网健康检查](https://practice.codeflux.top/healthz) 确认 TLS 和上游已就绪。初始化密钥仅保存在服务器的 `/opt/practice-tool/.env`，不会写入部署日志。主机管理员可在自己的终端读取：
-
-```powershell
-ssh jd "sed -n 's/^PRACTICE_SETUP_TOKEN=//p' /opt/practice-tool/.env"
-```
-
-首次打开 [京东云控制台](https://practice.codeflux.top/) 时输入密钥并创建管理员。创建后，重启或更新容器都不会重新开放设置；可从 `.env` 移除初始化密钥，并使用原部署参数重建容器，使其环境也不再保留该密钥。
-
 ## 配置项
 
 | 配置项 | 默认值 | 说明 |
@@ -64,12 +36,30 @@ ssh jd "sed -n 's/^PRACTICE_SETUP_TOKEN=//p' /opt/practice-tool/.env"
 | `PRACTICE_PORT` | `8765` | Docker 在宿主机上发布的端口 |
 | `PRACTICE_PUBLIC_ORIGIN` | 空 | 反向代理对外提供的完整站点源，例如 `https://practice.example.com`，不包含路径 |
 | `PRACTICE_PYTHON_IMAGE` | `python:3.12-slim` | 构建时使用的 Python 基础镜像，可指定可信镜像仓库中的同版本镜像 |
-| `PRACTICE_DOMAIN` | `practice.codeflux.top` | 使用 `docker-compose.public.yml` 时 Caddy 提供 HTTPS 的域名 |
+| `PRACTICE_DOMAIN` | 无 | 使用配套 Caddy 时必须配置自己的域名，不含协议、端口或路径 |
 | `PRACTICE_DATA_DIR` | Docker 中为 `/data` | 源码运行时可指定持久化数据目录，命令行 `--data-dir` 优先 |
 
 ## HTTPS 反向代理
 
-需要通过域名访问时，保留容器在宿主机回环地址上的监听，并在 `.env` 设置：
+以下以 `practice.example.com` 为占位域名。部署时请换成自己管理的域名，不要直接使用示例地址。应用的宿主机端口应保持绑定在回环地址，不对公网开放。
+
+### 使用配套 Caddy
+
+如果宿主机没有占用 80、443 端口的代理，可使用配套 Caddy。将自己的域名解析到主机，允许公网访问 TCP 80、443，并在 `.env` 加入：
+
+```dotenv
+PRACTICE_DOMAIN=practice.example.com
+```
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.public.yml up -d --build
+```
+
+配套配置会根据 `PRACTICE_DOMAIN` 设置应用的公开站点源，由 Caddy 申请和续签证书。可访问自己域名的 `/healthz` 检查 HTTPS 和上游是否正常。
+
+### 接入现有反向代理
+
+若宿主机上已有代理，保留应用的回环监听，在 `.env` 设置实际的 HTTPS 站点源：
 
 ```dotenv
 PRACTICE_PUBLIC_ORIGIN=https://practice.example.com
@@ -98,7 +88,16 @@ server {
 }
 ```
 
-设置 `PRACTICE_PUBLIC_ORIGIN` 后，请使用该 HTTPS 域名访问管理台。程序按配置校验 Host 和 Origin，并为 HTTPS 登录会话设置 Secure Cookie。
+若代理也运行在容器里，可将代理和应用接入同一个 Docker bridge 网络。首次创建 `practice-edge` 网络，把代理容器接入该网络，并为应用使用共享网络配置：
+
+```bash
+docker network create practice-edge
+docker compose -f docker-compose.yml -f docker-compose.proxy.yml up -d --build
+```
+
+让代理将该域名转发至 `http://practice-tool:8765`，并保留原始 Host。设置了公开站点源后，请使用配置的 HTTPS 域名访问控制台；程序会校验 Host 和 Origin，并为会话设置 Secure Cookie。
+
+首次设置管理员完成后，可以从 `.env` 移除初始化密钥，并使用与部署时相同的 Compose 文件组合重新创建应用容器。
 
 ## 数据持久化与更新
 

@@ -10,3 +10,4 @@ secret.key
 build/
 dist/
 /git-history/
+/.codex-attachments/
