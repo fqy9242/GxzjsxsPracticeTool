@@ -6,6 +6,7 @@
     <title>签到管理 · PracticeTool</title>
     <link rel="stylesheet" href="/dashboard.css">
     <script src="/dashboard.js" defer></script>
+    <script src="/auth.js" defer></script>
   </head>
   <body>
     <header class="topbar">
@@ -14,7 +15,10 @@
         <a href="/" data-view="accounts">账号管理</a>
         <a href="/schedule" data-view="history">调度中心</a>
       </nav>
-      <a class="repository-link" href="https://github.com/fqy9242/GxzjsxsPracticeTool" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <div class="topbar-actions">
+        <a class="repository-link" href="https://github.com/fqy9242/GxzjsxsPracticeTool" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <button class="button secondary" id="logout" type="button">退出登录</button>
+      </div>
     </header>
     <main>
       <div class="content">

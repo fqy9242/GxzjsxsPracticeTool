@@ -1,0 +1,20 @@
+services:
+  practice-tool:
+    environment:
+      PRACTICE_PUBLIC_ORIGIN: "https://${PRACTICE_DOMAIN:-practice.codeflux.top}"
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      PRACTICE_DOMAIN: "${PRACTICE_DOMAIN:-practice.codeflux.top}"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  caddy-data:
+  caddy-config:

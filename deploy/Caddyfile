@@ -1,0 +1,3 @@
+{$PRACTICE_DOMAIN} {
+    reverse_proxy practice-tool:8765
+}

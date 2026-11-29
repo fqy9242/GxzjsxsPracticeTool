@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>管理员登录 · PracticeTool</title>
+    <link rel="stylesheet" href="/dashboard.css">
+    <script src="/auth.js" defer></script>
+  </head>
+  <body class="auth-screen">
+    <main class="panel auth-panel">
+      <form id="auth-form" method="post" action="/api/auth/login">
+        <div class="auth-heading">
+          <p class="auth-brand">PracticeTool</p>
+          <h1>管理员登录</h1>
+        </div>
+        <label for="auth-username">用户名</label>
+        <input id="auth-username" name="username" autocomplete="username" maxlength="64" required autofocus>
+        <label for="auth-password">密码</label>
+        <input id="auth-password" name="password" type="password" autocomplete="current-password" maxlength="128" required>
+        <p id="auth-error" class="form-error" role="alert" hidden></p>
+        <button class="button primary" type="submit">登录</button>
+      </form>
+    </main>
+  </body>
+</html>

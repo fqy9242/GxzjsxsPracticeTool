@@ -1,0 +1,8 @@
+services:
+  practice-tool:
+    networks:
+      - practice-edge
+
+networks:
+  practice-edge:
+    external: true

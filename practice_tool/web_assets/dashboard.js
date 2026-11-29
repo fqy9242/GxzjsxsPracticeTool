@@ -77,6 +77,10 @@ async function request(path, payload) {
   } catch {
     throw new Error("无法连接 PracticeTool 服务。");
   }
+  if (response.status === 401) {
+    location.replace("/login");
+    throw new Error("登录已过期，请重新登录。");
+  }
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || "服务未能完成操作。");
   return result;

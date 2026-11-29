@@ -9,14 +9,13 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from practice_tool.web import open_web_server
 
 
 def main():
     with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
-        "PRACTICE_ADMIN_USERNAME": "admin", "PRACTICE_ADMIN_PASSWORD": "ui-test-password-123",
-        "PRACTICE_ADMIN_PASSWORD_FILE": "", "PRACTICE_PUBLIC_ORIGIN": "",
+        "PRACTICE_SETUP_TOKEN": "ui-test-setup-key-0123456789abcdef", "PRACTICE_PUBLIC_ORIGIN": "",
     }), patch("practice_tool.client.PracticeClient._post", side_effect=AssertionError("Offline UI test")):
         with open_web_server("127.0.0.1", 0, data_dir=Path(directory), server_mode=True) as server:
             worker = threading.Thread(target=server.serve_forever, daemon=True)
@@ -25,18 +24,32 @@ def main():
                 with sync_playwright() as playwright:
                     browser = playwright.chromium.launch(headless=True)
                     try:
-                        context = browser.new_context(http_credentials={"username": "admin", "password": "ui-test-password-123"})
+                        context = browser.new_context()
                         page = context.new_page()
                         errors = []
                         page.on("pageerror", lambda error: errors.append(str(error)))
-                        page.goto(f"http://127.0.0.1:{server.server_port}/")
-                        page.wait_for_function("document.querySelector('#service').textContent === '调度运行中'")
+                        base = f"http://127.0.0.1:{server.server_port}"
+                        page.goto(f"{base}/")
+                        page.wait_for_url("**/setup")
+                        page.locator("#auth-username").fill("admin")
+                        page.locator("#auth-password").fill("ui-test-password-123")
+                        page.locator("#auth-confirm").fill("ui-test-password-123")
+                        page.locator("#auth-token").fill("ui-test-setup-key-0123456789abcdef")
+                        page.get_by_role("button", name="创建管理员").click()
+                        page.wait_for_url("**/login")
+                        page.locator("#auth-username").fill("admin")
+                        page.locator("#auth-password").fill("ui-test-password-123")
+                        page.get_by_role("button", name="登录", exact=True).click()
+                        page.wait_for_url(f"{base}/")
+                        expect(page.locator("#service")).to_have_text("调度运行中")
                         page.locator("#add-account").click()
                         page.locator("#account-name").fill("UI test")
                         page.locator("#account-username").fill("offline-test")
                         page.locator("#account-password").fill("offline-password")
-                        assert page.locator("#location-mode").input_value() == "site"
-                        assert page.locator("#location-mode option[value=current]").is_disabled()
+                        windows = sys.platform == "win32"
+                        assert page.locator("#location-mode").input_value() == ("current" if windows else "site")
+                        assert page.locator("#location-mode option[value=current]").is_disabled() == (not windows)
+                        page.locator("#location-mode").select_option("site")
                         assert page.locator("#schedule-days option").count() == 6
                         page.locator("#site-latitude").fill("22.817")
                         page.locator("#site-longitude").fill("108.366")
@@ -58,8 +71,13 @@ def main():
                         page.locator("#schedule-time-end").fill("08:00")
                         page.locator("#schedule-time-end").blur()
                         assert not page.locator("#account-form").evaluate("form => form.checkValidity()")
+                        page.keyboard.press("Escape")
+                        page.get_by_role("button", name="退出登录").click()
+                        page.wait_for_url("**/login")
+                        page.goto(f"{base}/setup")
+                        page.wait_for_url("**/login")
                         assert not errors, errors
-                        print("Browser smoke test passed: login, Linux defaults, date rules, random-window save/reopen and validation.")
+                        print("Browser smoke test passed: one-time setup, login and logout, location defaults, date rules, and random-window validation.")
                     finally:
                         browser.close()
             finally:

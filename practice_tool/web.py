@@ -10,12 +10,13 @@ import ssl
 import threading
 from contextlib import contextmanager
 from http import HTTPStatus
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
 
 from .accounts import Accounts, DashboardError, default_data_dir
-from .access import AccessError, ServerAccess
+from .access import AccessError, ServerAccess, SESSION_COOKIE, SESSION_SECONDS
 from .client import PracticeClient, PracticeError
 from .location import LocationError, device_fix
 from .secrets import SecretError
@@ -32,6 +33,8 @@ _ASSETS = {
 _MAIL_SETTINGS = "/api/mail-settings"
 _LOCATION_PREVIEW = "/api/accounts/location-preview"
 _ACCOUNT_ROUTES = {"/api/accounts", "/api/accounts/delete", "/api/accounts/run", _MAIL_SETTINGS, _LOCATION_PREVIEW}
+_AUTH_ROUTES = {"/api/auth/setup", "/api/auth/login", "/api/auth/logout"}
+_AUTH_ASSETS = {"/auth.js": ("auth.js", "text/javascript; charset=utf-8"), "/dashboard.css": _ASSETS["/dashboard.css"]}
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost"}
 _MAX_BODY_SIZE = 8192
 
@@ -41,7 +44,7 @@ class WebError(RuntimeError):
 
 
 class _WebServer(ThreadingHTTPServer):
-    def __init__(self, address, accounts: Accounts, access: Optional[ServerAccess] = None):
+    def __init__(self, address, accounts: Accounts, access: ServerAccess):
         self.check_in_lock = threading.Lock()
         self.accounts = accounts
         self.access = access
@@ -59,10 +62,17 @@ class _RequestHandler(BaseHTTPRequestHandler):
             healthy = self.server.accounts._scheduler.is_alive()
             self._send_json(HTTPStatus.OK if healthy else HTTPStatus.SERVICE_UNAVAILABLE, healthy=healthy)
             return
-        if not self._authorize():
-            return
         if not self._valid_host():
             self._send_json(HTTPStatus.FORBIDDEN, error="请使用服务启动时显示的地址。")
+            return
+        if path in _AUTH_ASSETS:
+            filename, content_type = _AUTH_ASSETS[path]
+            self._send(HTTPStatus.OK, content_type, (_ASSET_DIR / filename).read_bytes())
+            return
+        if path in ("/login", "/setup"):
+            self._auth_page(path)
+            return
+        if not self._authorize(page=path in ("/", "/schedule")):
             return
 
         if path in ("/api/dashboard", _MAIL_SETTINGS):
@@ -74,7 +84,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 except sqlite3.Error:
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, error="暂时无法读取管理台数据。")
             return
-        loopback = self.server.access is not None or self._loopback_request()
+        loopback = self.server.access.server_mode or self._loopback_request()
         if path == "/":
             filename = "dashboard.html" if loopback else "index.html"
             content_type = "text/html; charset=utf-8"
@@ -90,10 +100,11 @@ class _RequestHandler(BaseHTTPRequestHandler):
         self._send(HTTPStatus.OK, content_type, (_ASSET_DIR / filename).read_bytes())
 
     def do_POST(self) -> None:
-        if not self._authorize():
-            return
-        if not self._same_origin():
+        if not self._same_origin() or self.headers.get("Origin") is None:
             self._send_json(HTTPStatus.FORBIDDEN, error="请从当前服务的页面发起请求。")
+            return
+        auth_route = self.path in _AUTH_ROUTES
+        if not auth_route and not self._authorize():
             return
 
         handler = {
@@ -104,7 +115,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
         account_route = self.path in _ACCOUNT_ROUTES
         if account_route and not self._allow_dashboard():
             return
-        if handler is None and not account_route:
+        if handler is None and not account_route and not auth_route:
             self._send_json(HTTPStatus.NOT_FOUND, error="接口不存在。")
             return
         try:
@@ -113,7 +124,9 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, error="请提交有效的 JSON 请求。")
             return
 
-        if account_route:
+        if auth_route:
+            self._auth_action(data)
+        elif account_route:
             self._manage_account(data)
         else:
             handler(data)
@@ -221,7 +234,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.OK, **result)
 
     def _valid_host(self) -> bool:
-        if self.server.access is not None:
+        if self.server.access.server_mode:
             host = self.headers.get("Host", "").lower()
             if self.server.access.origin:
                 return host == self.server.access.host
@@ -237,9 +250,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
         return self.client_address[0] == "127.0.0.1" and self.headers.get("Host", "").lower() in hosts
 
     def _allow_dashboard(self) -> bool:
-        if (self.server.access is not None or self._loopback_request()) and self._same_origin() and (
-            self.command == "GET" or self.headers.get("Origin") is not None
-        ):
+        if (self.server.access.server_mode or self._loopback_request()) and self._same_origin():
             return True
         self._send_json(HTTPStatus.FORBIDDEN, error="请从本机管理台操作。")
         return False
@@ -248,30 +259,97 @@ class _RequestHandler(BaseHTTPRequestHandler):
         scheme = "https" if isinstance(self.connection, ssl.SSLSocket) else "http"
         origin = self.headers.get("Origin")
         fetch_site = self.headers.get("Sec-Fetch-Site")
-        expected = self.server.access.origin if self.server.access and self.server.access.origin else f"{scheme}://{self.headers.get('Host', '')}"
+        expected = self.server.access.origin or f"{scheme}://{self.headers.get('Host', '').lower()}"
         return (
             self._valid_host()
             and fetch_site in (None, "same-origin")
             and origin in (None, expected)
         )
 
-    def _authorize(self) -> bool:
-        access = self.server.access
-        if access is None or access.accepts(self.headers.get("Authorization", "")):
-            return True
-        self._send_json(HTTPStatus.UNAUTHORIZED, error="请使用管理台用户名和密码登录。")
+    def _session_token(self) -> Optional[str]:
+        try:
+            cookie = SimpleCookie(self.headers.get("Cookie", ""))
+        except CookieError:
+            return None
+        session = cookie.get(SESSION_COOKIE)
+        return session.value if session else None
+
+    def _session_cookie(self, token: str, age: int) -> str:
+        secure = isinstance(self.connection, ssl.SSLSocket) or self.server.access.origin.startswith("https://")
+        return f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}" + ("; Secure" if secure else "")
+
+    def _authorize(self, *, page: bool = False) -> bool:
+        try:
+            if self.server.access.accepts(self._session_token()):
+                return True
+            if page:
+                target = "/login" if self.server.access.initialized() else "/setup"
+                self._redirect(target)
+            else:
+                self._send_json(HTTPStatus.UNAUTHORIZED, error="请先登录管理台。")
+        except sqlite3.Error:
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, error="暂时无法读取登录状态。")
         return False
 
-    def _send_json(self, status: HTTPStatus, **data: Any) -> None:
-        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
-        self._send(status, "application/json; charset=utf-8", body)
+    def _auth_page(self, path: str) -> None:
+        access = self.server.access
+        try:
+            setup = not access.initialized()
+            if access.accepts(self._session_token()):
+                self._redirect("/")
+                return
+            target = "/setup" if setup else "/login"
+            if path != target:
+                self._redirect(target)
+                return
+            filename = "setup.html" if setup else "login.html"
+            page = (_ASSET_DIR / filename).read_bytes()
+            if setup and access.server_mode:
+                page = page.replace(b'id="setup-token-field" hidden', b'id="setup-token-field"')
+                page = page.replace(b'name="token" disabled', b'name="token" required')
+            self._send(HTTPStatus.OK, "text/html; charset=utf-8", page)
+        except sqlite3.Error:
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, error="暂时无法读取登录状态。")
 
-    def _send(self, status: HTTPStatus, content_type: str, body: bytes) -> None:
+    def _auth_action(self, data: dict) -> None:
+        access = self.server.access
+        try:
+            if self.path == "/api/auth/setup":
+                access.initialize(data.get("username"), data.get("password"), data.get("token"),
+                                  local_request=self._loopback_request())
+                self._send_json(HTTPStatus.CREATED, success=True)
+            else:
+                if self.path == "/api/auth/login":
+                    token = access.login(data.get("username"), data.get("password"))
+                    access.logout(self._session_token())
+                    cookie = self._session_cookie(token, SESSION_SECONDS)
+                else:
+                    access.logout(self._session_token())
+                    cookie = self._session_cookie("", 0)
+                self._send_json(HTTPStatus.OK, cookie=cookie, success=True)
+        except AccessError as error:
+            self._send_json(error.status, error=str(error))
+        except UnicodeError:
+            self._send_json(HTTPStatus.BAD_REQUEST, error="请输入有效的字符。")
+        except sqlite3.Error:
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, error="暂时无法更新登录状态。")
+
+    def _redirect(self, target: str) -> None:
+        self._send(HTTPStatus.SEE_OTHER, "text/plain; charset=utf-8", b"", location=target)
+
+    def _send_json(self, status: HTTPStatus, *, cookie: Optional[str] = None, **data: Any) -> None:
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self._send(status, "application/json; charset=utf-8", body, cookie=cookie)
+
+    def _send(self, status: HTTPStatus, content_type: str, body: bytes, *, cookie: Optional[str] = None,
+              location: Optional[str] = None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        if status == HTTPStatus.UNAUTHORIZED:
-            self.send_header("WWW-Authenticate", 'Basic realm="PracticeTool", charset="UTF-8"')
+        if cookie is not None:
+            self.send_header("Set-Cookie", cookie)
+        if location is not None:
+            self.send_header("Location", location)
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Permissions-Policy", "geolocation=(self)")
@@ -303,14 +381,15 @@ def open_web_server(
         raise WebError("从其他设备访问时请使用 HTTPS 证书和私钥。")
 
     try:
-        access = ServerAccess() if server_mode else None
         context = None
         if cert and key:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.load_cert_chain(cert, key)
 
-        accounts = Accounts(data_dir or default_data_dir())
+        directory = data_dir or default_data_dir()
+        accounts = Accounts(directory)
         try:
+            access = ServerAccess(directory, server_mode)
             with _WebServer((host, port), accounts, access) as server:
                 if context is not None:
                     server.socket = context.wrap_socket(server.socket, server_side=True)

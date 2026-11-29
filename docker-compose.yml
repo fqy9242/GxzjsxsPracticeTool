@@ -1,6 +1,9 @@
 services:
   practice-tool:
-    build: .
+    build:
+      context: .
+      args:
+        PRACTICE_PYTHON_IMAGE: "${PRACTICE_PYTHON_IMAGE:-python:3.12-slim}"
     image: practice-tool:local
     init: true
     restart: unless-stopped
@@ -8,8 +11,7 @@ services:
       - "${PRACTICE_BIND:-127.0.0.1}:${PRACTICE_PORT:-8765}:8765"
     environment:
       TZ: Asia/Shanghai
-      PRACTICE_ADMIN_USERNAME: "${PRACTICE_ADMIN_USERNAME:-admin}"
-      PRACTICE_ADMIN_PASSWORD: "${PRACTICE_ADMIN_PASSWORD:?Please set PRACTICE_ADMIN_PASSWORD in .env (at least 12 characters)}"
+      PRACTICE_SETUP_TOKEN: "${PRACTICE_SETUP_TOKEN:-}"
       PRACTICE_PUBLIC_ORIGIN: "${PRACTICE_PUBLIC_ORIGIN:-}"
     volumes:
       - practice-data:/data

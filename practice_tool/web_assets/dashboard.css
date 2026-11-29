@@ -38,7 +38,14 @@ nav a, .repository-link {
 }
 nav a:hover, .repository-link:hover { background: #f4f6fb; }
 nav [aria-current="page"] { color: #1947bc; background: #eef2f8; }
-.repository-link { margin-left: auto; }
+.topbar-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-left: auto; }
+.auth-screen { min-height: 100vh; display: grid; place-items: center; padding: 18px; }
+.auth-panel { width: min(100%, 390px); }
+.auth-panel form { padding: clamp(20px, 5vw, 32px); }
+.auth-heading { display: grid; gap: 8px; margin-bottom: 10px; }
+.auth-brand { color: var(--blue); font-size: 14px; font-weight: 700; }
+.auth-panel button { margin-top: 8px; }
+#setup-token-field label { margin-bottom: 5px; }
 
 .topbar {
   display: flex;

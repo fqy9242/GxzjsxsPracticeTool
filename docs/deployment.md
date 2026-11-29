@@ -8,15 +8,16 @@
 cp .env.example .env
 ```
 
-编辑 `.env`，设置 `PRACTICE_ADMIN_PASSWORD`，至少 12 个字符。管理用户名默认为 `admin`，可通过 `PRACTICE_ADMIN_USERNAME` 修改。启动服务：
+使用 `openssl rand -hex 32` 生成一次性初始化密钥，将它填入 `.env` 的 `PRACTICE_SETUP_TOKEN`。限制 `.env` 的读取权限，再启动服务。
 
 ```bash
+chmod 600 .env
 docker compose up -d --build
 docker compose ps
 docker compose logs --tail=100
 ```
 
-首次构建需能够下载 Python 基础镜像及 PyPI 依赖。服务以非 root 用户运行，账号数据和密钥写入独立命名卷 `/data`。`/healthz` 用于健康检查，只返回调度器是否运行，不返回账号信息；其余页面、静态资源和 API 均要求管理台认证。
+首次构建需能够下载 Python 基础镜像及 PyPI 依赖。服务以非 root 用户运行，账号数据和密钥写入独立命名卷 `/data`。健康检查和登录相关页面可在未登录时访问。管理台和实习账号 API 需要管理员会话。
 
 默认只监听宿主机 `127.0.0.1:8765`。如从自己的电脑访问，在本地终端建立转发：
 
@@ -24,20 +25,47 @@ docker compose logs --tail=100
 ssh -N -L 8765:127.0.0.1:8765 user@server
 ```
 
-保持 SSH 连接，浏览器打开 `http://127.0.0.1:8765/`，在登录框中输入管理台凭据。Linux 不具备 Windows 设备定位能力，签到账号应使用自定义坐标。
+保持 SSH 连接并在浏览器打开 `http://127.0.0.1:8765/`。首次访问需输入初始化密钥、管理员用户名和至少 12 个字符的密码。创建完成后，管理员保存在 SQLite 中，访问控制台需要登录。已有数据卷从旧版升级时，首次启动新版也要完成一次管理员设置。Linux 的签到账号使用自定义坐标。
+
+## 京东云部署
+
+确认 `practice.codeflux.top` 的 A 记录指向京东云服务器，安全组放行 TCP 80、443；不要对公网开放应用的 18765 端口。Windows 项目目录下使用 PowerShell 和已验证主机指纹的 SSH 别名 `jd` 部署。服务器需安装 Docker Engine 和 Docker Compose v2。
+
+现有 Caddy 容器已占用 80/443 时，使用 `-ExistingProxy -ProxyContainer`。例如，在 `jd` 复用 `bigo-web`，并使用 Docker 在 Amazon ECR Public 上发布的 [官方 Python 镜像](https://gallery.ecr.aws/docker/library/python)：
+
+```powershell
+.\tools\deploy-jd.ps1 -ExistingProxy -ProxyContainer bigo-web -PythonImage public.ecr.aws/docker/library/python:3.12-slim
+```
+
+脚本将运行文件部署到 `/opt/practice-tool`，并通过 `practice-edge` Docker 网络连接现有 Caddy 和应用，不改变 Caddy 的默认出口。首次部署时，备份当前 Caddyfile、增加以下站点并校验配置，再热重载 Caddy。后续更新应用无需重复添加站点；如重建了 Caddy 容器，重新运行脚本即可接回网络。
+
+```caddyfile
+practice.codeflux.top {
+    reverse_proxy practice-tool:8765
+}
+```
+
+若代理在宿主机上运行，使用 `-ExistingProxy`，将站点转发到 `http://127.0.0.1:18765`，并保留原始 Host。没有现有代理且 80/443 空闲时，不加代理参数，脚本会启动配套 Caddy。
+
+通过 [公网健康检查](https://practice.codeflux.top/healthz) 确认 TLS 和上游已就绪。初始化密钥仅保存在服务器的 `/opt/practice-tool/.env`，不会写入部署日志。主机管理员可在自己的终端读取：
+
+```powershell
+ssh jd "sed -n 's/^PRACTICE_SETUP_TOKEN=//p' /opt/practice-tool/.env"
+```
+
+首次打开 [京东云控制台](https://practice.codeflux.top/) 时输入密钥并创建管理员。创建后，重启或更新容器都不会重新开放设置；可从 `.env` 移除初始化密钥，并使用原部署参数重建容器，使其环境也不再保留该密钥。
 
 ## 配置项
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `PRACTICE_ADMIN_USERNAME` | `admin` | 服务器模式的管理台登录名，不是实习平台账号 |
-| `PRACTICE_ADMIN_PASSWORD` | 无 | 管理台密码，至少 12 个字符，Compose 启动时必须配置 |
+| `PRACTICE_SETUP_TOKEN` | 无 | 服务器模式首次创建管理员的初始化密钥，至少 32 个字符。管理员创建后可从配置中移除 |
 | `PRACTICE_BIND` | `127.0.0.1` | Docker 在宿主机上发布端口的监听地址 |
 | `PRACTICE_PORT` | `8765` | Docker 在宿主机上发布的端口 |
 | `PRACTICE_PUBLIC_ORIGIN` | 空 | 反向代理对外提供的完整站点源，例如 `https://practice.example.com`，不包含路径 |
+| `PRACTICE_PYTHON_IMAGE` | `python:3.12-slim` | 构建时使用的 Python 基础镜像，可指定可信镜像仓库中的同版本镜像 |
+| `PRACTICE_DOMAIN` | `practice.codeflux.top` | 使用 `docker-compose.public.yml` 时 Caddy 提供 HTTPS 的域名 |
 | `PRACTICE_DATA_DIR` | Docker 中为 `/data` | 源码运行时可指定持久化数据目录，命令行 `--data-dir` 优先 |
-
-源码服务器模式也支持通过 `PRACTICE_ADMIN_PASSWORD_FILE` 读取 UTF-8 密码文件；它不能与 `PRACTICE_ADMIN_PASSWORD` 同时设置。若使用 Compose secrets，可将密码文件挂载至容器，再调整 Compose 环境变量使用该路径。
 
 ## HTTPS 反向代理
 
@@ -65,19 +93,18 @@ server {
     location / {
         proxy_pass http://127.0.0.1:8765;
         proxy_set_header Host $http_host;
-        proxy_set_header Authorization $http_authorization;
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 }
 ```
 
-设置 `PRACTICE_PUBLIC_ORIGIN` 后，请使用所配置的域名访问管理台。程序校验实际请求的 Host 和 Origin，不使用任意 `X-Forwarded-Host` 来放宽来源检查。HTTP Basic 认证应通过 HTTPS 或 SSH 转发使用。
+设置 `PRACTICE_PUBLIC_ORIGIN` 后，请使用该 HTTPS 域名访问管理台。程序按配置校验 Host 和 Origin，并为 HTTPS 登录会话设置 Secure Cookie。
 
 ## 数据持久化与更新
 
 `practice-data` 命名卷保存以下数据：
 
-- `practice.sqlite3`：账号、调度配置、每日随机执行时间、执行记录及邮件设置。
+- `practice.sqlite3`：管理员密码哈希和会话、账号、调度配置、每日随机执行时间、执行记录及邮件设置。
 - `secret.key`：凭据加密密钥，首次启动时创建，文件权限为 `0600`。
 - `calendar.json`：可选的年度日历配置。
 
