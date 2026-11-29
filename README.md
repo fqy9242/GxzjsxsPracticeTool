@@ -1,9 +1,11 @@
 # PracticeTool
 
+ 是面向[广西职业院校学生实习管理平台](https://gxzjsx.gxibvc.net/)学生账号的非官方签到辅助工具。它用于查询当天的岗位实习签到状态、手动签到或按计划提交签到，并可查看平台回执、接收邮件通知。
+
 > [!IMPORTANT]
 > 本项目仅供学习和技术交流。请在学校、实习单位和平台允许的范围内使用。禁止用于非法用途、冒用他人账号或伪造签到记录。
 
-支持 Windows 桌面启动器与 Linux Docker Compose 部署，提供多账号签到、日期规则配置、随机时间调度和邮件通知。
+本项目需要自行安装或部署，不提供公共在线服务。支持 Windows 桌面启动器和 Linux Docker Compose，均通过浏览器访问自己的控制台。
 
 [下载发布版](https://github.com/fqy9242/GxzjsxsPracticeTool/releases) · [快速开始](#快速开始) · [Linux 部署](#linux-docker-compose-部署) · [使用说明](#使用说明) · [界面预览](#界面预览) · [常见问题](#常见问题) · [问题反馈](https://github.com/fqy9242/GxzjsxsPracticeTool/issues)
 
@@ -62,7 +64,7 @@ where.exe python
 
 首次打开控制台时，先创建管理员并登录。创建完成后，同一数据目录的设置入口不会因服务重启或升级而重新开放。
 
-1. 在 **账号管理** 页面单击 **添加账号**，填写显示名称、实习账号和密码。
+1. 在 **账号管理** 页面单击 **添加账号**，填写显示名称，以及本人或已获授权的实习平台学生账号和密码。它们与 PracticeTool 的管理员凭据分开。
 2. 选择签到位置；使用自定义位置时，填写相应坐标并保存。
 3. 如需定时执行，勾选 **启用自动签到**，设置执行时间和频率。
 4. 保存后，可通过 **查询** 核对当日状态，或通过 **签到** 发起手动签到。
@@ -108,7 +110,7 @@ docker compose up -d --build   # 更新代码后重新构建并启动
 docker compose down          # 停止并移除容器，保留命名卷
 ```
 
-京东云控制台：[practice.codeflux.top](https://practice.codeflux.top/)（仅供授权管理员使用）。部署、数据备份和节假日日历维护见 [Linux 部署说明](docs/deployment.md)。
+如需通过自己的域名访问，请参阅 [HTTPS 反向代理](docs/deployment.md#https-反向代理)。数据备份和节假日日历维护见 [Linux 部署说明](docs/deployment.md)。
 
 ## 使用说明
 
